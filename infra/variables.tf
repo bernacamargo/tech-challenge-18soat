@@ -23,9 +23,21 @@ variable "vpc_cidr" {
 }
 
 variable "eks_cluster_version" {
-  description = "Versão do Kubernetes no EKS."
+  description = "Versão do Kubernetes no EKS (suporte padrão AWS em 2026-11-30: 1.34–1.37; pin em 1.35)."
   type        = string
-  default     = "1.31"
+  default     = "1.35"
+}
+
+variable "deploy_principal_arn" {
+  description = "ARN do principal IAM (role OIDC do GitHub Actions) com acesso ao cluster. Vazio não cria access entry."
+  type        = string
+  default     = ""
+}
+
+variable "rds_engine_version" {
+  description = "Versão menor do PostgreSQL no RDS (ex.: 17.12). O major sozinho costuma falhar no apply."
+  type        = string
+  default     = "17.12"
 }
 
 variable "eks_node_instance_types" {
