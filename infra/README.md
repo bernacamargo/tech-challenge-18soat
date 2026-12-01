@@ -8,10 +8,12 @@ Este diretório **só entrega o código IaC**. Não há apply automático neste 
 
 | Recurso | Descrição |
 |---|---|
-| VPC + 2 AZs | Subnets públicas (IGW) e privadas (NAT único) |
-| EKS | Control plane + node group gerenciado (`t3.medium`, desired 2) |
-| RDS PostgreSQL 17 | Instância pequena em subnet privada; SG só aceita o cluster EKS |
+| VPC + 2 AZs | Subnets públicas (IGW) e privadas (**NAT único** — custo contínuo) |
+| EKS | Control plane `1.35` + node group gerenciado (`t3.medium`, desired 2) |
+| Addon `metrics-server` | Métricas de CPU/memória para o HPA dos manifests em `/k8s` |
+| RDS PostgreSQL `17.12` | Instância pequena em subnet privada; SG só aceita o cluster EKS |
 | IAM | Roles do control plane e dos nodes (EKS + CNI + ECR read-only) |
+| Access entry (opcional) | Role OIDC do GitHub Actions (`deploy_principal_arn`) com admin no cluster |
 
 ## Pré-requisitos
 
@@ -23,6 +25,7 @@ Este diretório **só entrega o código IaC**. Não há apply automático neste 
 ```bash
 cp terraform.tfvars.example terraform.tfvars
 # edite rds_password
+# opcional: deploy_principal_arn = "arn:aws:iam::ACCOUNT:role/github-actions-deploy"
 ```
 
 ## Apply
@@ -37,8 +40,14 @@ terraform apply
 Outputs úteis:
 
 - `eks_cluster_name` → `aws eks update-kubeconfig --name <nome> --region <região>`
-- `jdbc_url_template` → ConfigMap/Secret do diretório `/k8s`
-- `rds_address` / `rds_port` → Flyway no workflow de deploy
+- `jdbc_url_template` → Secret do diretório `/k8s` e Jobs do `deploy.yml` (já inclui `sslmode=require`)
+- `rds_address` / `rds_port` / `rds_master_username` → bootstrap da role no workflow de deploy
+
+### Depois do apply: a role `oficina_app` ainda não existe
+
+O RDS nasce só com o usuário master (`oficina_admin` por padrão). A aplicação e o Flyway usam a role `oficina_app` (ADR 0020). Quem roda o Terraform **não alcança** a porta 5432 (subnet privada + SG só dos nodes), então este stack **não** cria a role.
+
+O Job de bootstrap do workflow `deploy.yml` (dentro do cluster) cria `oficina_app` e entrega o schema `public` a ela. Até esse Job rodar, a API não sobe saudável.
 
 ## Destroy (evitar custo esquecido)
 
@@ -53,8 +62,8 @@ Confirme que não restam EIPs, load balancers ou volumes órfãos no console AWS
 
 ## Relação com o restante do repo
 
-1. `terraform apply` provisiona cluster + banco.
+1. `terraform apply` provisiona cluster + banco (+ metrics-server; access entry se `deploy_principal_arn` estiver preenchido).
 2. Manifestos em `/k8s` sobem a aplicação (imagem `ghcr.io/bernacamargo/tech-challenge-18soat:<versão>`).
-3. Workflow `deploy.yml` aplica migrations (Flyway) e `kubectl apply` (quando OIDC/secrets existirem).
+3. Workflow `deploy.yml` cria a role `oficina_app`, aplica migrations (Flyway) e `kubectl apply` (quando OIDC/secrets existirem).
 
 Issuer/JWKS do Keycloak e SMTP **não** são provisionados aqui — veja issue #115 e variáveis `OAUTH2_*` / `NOTIFICACOES_*` nos manifests.

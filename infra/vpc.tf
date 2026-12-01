@@ -37,8 +37,8 @@ resource "aws_subnet" "public" {
   map_public_ip_on_launch = true
 
   tags = {
-    Name                                        = "${local.name_prefix}-public-${local.azs[count.index]}"
-    "kubernetes.io/role/elb"                    = "1"
+    Name                                         = "${local.name_prefix}-public-${local.azs[count.index]}"
+    "kubernetes.io/role/elb"                     = "1"
     "kubernetes.io/cluster/${local.name_prefix}" = "shared"
   }
 }

@@ -35,7 +35,7 @@ resource "aws_security_group" "rds" {
 resource "aws_db_instance" "this" {
   identifier     = "${local.name_prefix}-postgres"
   engine         = "postgres"
-  engine_version = "17"
+  engine_version = var.rds_engine_version
   instance_class = var.rds_instance_class
 
   allocated_storage     = var.rds_allocated_storage
@@ -51,6 +51,8 @@ resource "aws_db_instance" "this" {
   publicly_accessible    = false
   multi_az               = false
 
+  # RDS PostgreSQL 17 força SSL por padrão (rds.force_ssl); o JDBC da app e do Flyway
+  # usa sslmode=require (output jdbc_url_template).
   backup_retention_period = 1
   skip_final_snapshot     = true
   deletion_protection     = false
