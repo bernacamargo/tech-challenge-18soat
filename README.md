@@ -425,20 +425,32 @@ cluster. No repositório isso fica em **três workflows** (contrato da [ADR 0025
 
 Pré-requisitos (nada disso vai no Git):
 
-1. Terraform aplicado (`infra/`) — outputs `eks_cluster_name` e JDBC.
-2. Manifestos preenchidos (`k8s/`) e Secret real no cluster (não use o placeholder).
+1. Terraform aplicado (`infra/`) — outputs `eks_cluster_name` e `jdbc_url_template` (já com `sslmode=require`). Preencha `deploy_principal_arn` com a role OIDC do Actions (access entry); sem isso o `kubectl` responde Unauthorized.
+2. ConfigMap de issuer/JWKS preenchido (`k8s/configmap.yaml`). O Secret real **não** vem de `k8s/secret.yaml` — o workflow cria `oficina-secrets` a partir dos secrets abaixo.
 3. GitHub → Settings → Environments → **`aws`** com:
    - **Vars:** `AWS_REGION`, `EKS_CLUSTER_NAME`
-   - **Secrets:** `AWS_ROLE_ARN` (role OIDC do Actions), `DB_URL` (JDBC), `DB_USERNAME`, `DB_PASSWORD` (usuário com DDL para o Flyway)
+   - **Secrets:**
+     - `AWS_ROLE_ARN` — role OIDC do Actions (a mesma do `deploy_principal_arn`)
+     - `DB_URL` — JDBC com `sslmode=require` (`terraform output -raw jdbc_url_template`)
+     - `DB_USERNAME` / `DB_PASSWORD` — role `oficina_app` (criada no bootstrap)
+     - `DB_MASTER_USERNAME` / `DB_MASTER_PASSWORD` — usuário master do RDS (só para o Job de bootstrap)
 4. Trust OIDC da role AWS para este repositório (`token.actions.githubusercontent.com`).
 
 Disparo manual:
 
 1. Actions → **deploy** → Run workflow
 2. Informe `image_tag` (ex.: `0.1.0`, sem o `v`)
-3. O job: autentica via OIDC → `aws eks update-kubeconfig` → Flyway `migrate` → `kubectl apply -f k8s/` → `kubectl set image` → `rollout status`
+3. O job, nesta ordem:
+   1. autentica via OIDC e monta o kubeconfig do EKS
+   2. aplica namespace, ConfigMap, Deployment, Service e HPA (**sem** `k8s/secret.yaml`)
+   3. cria/atualiza o Secret `oficina-secrets` com `DB_URL` / `DB_USERNAME` / `DB_PASSWORD`
+   4. Job `oficina-db-bootstrap` (na VPC) cria a role `oficina_app` e entrega o schema `public`
+   5. Job `oficina-flyway` (na VPC) roda `migrate` com o SQL de `src/main/resources/db/migration`
+   6. `kubectl set image` + `rollout status`
 
-Sem Environment/OIDC configurados o job falha cedo no passo de conferência dos secrets — o YAML e esta seção fecham o entregável; o apply real depende da conta AWS.
+O runner do GitHub Actions **não** alcança o RDS (subnet privada). Por isso Flyway e bootstrap são Jobs no cluster, não `docker run` no runner.
+
+Sem Environment/OIDC/access entry configurados o job falha cedo no passo de conferência dos secrets — o YAML e esta seção fecham o entregável; o apply real depende da conta AWS.
 
 ## Análise de vulnerabilidades
 

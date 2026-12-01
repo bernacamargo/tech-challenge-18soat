@@ -1,6 +1,7 @@
-# Deploy Fase 2: migrations Flyway + kubectl apply dos manifests em /k8s.
+# Deploy Fase 2: bootstrap oficina_app + Flyway + kubectl apply dos manifests em /k8s.
 # Mapa CI/CD do enunciado: ci.yml (build/testes) + release.yml (imagem GHCR) + este workflow.
 # Sem credenciais no repositório — GitHub Environment `aws` + OIDC (ADR 0025).
+# Flyway e bootstrap rodam como Jobs DENTRO do cluster (RDS em subnet privada).
 name: deploy
 
 on:
@@ -33,10 +34,12 @@ jobs:
           DB_URL: ${{ secrets.DB_URL }}
           DB_USERNAME: ${{ secrets.DB_USERNAME }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          DB_MASTER_USERNAME: ${{ secrets.DB_MASTER_USERNAME }}
+          DB_MASTER_PASSWORD: ${{ secrets.DB_MASTER_PASSWORD }}
         run: |
           set -euo pipefail
           missing=0
-          for name in AWS_ROLE_ARN DB_URL DB_USERNAME DB_PASSWORD; do
+          for name in AWS_ROLE_ARN DB_URL DB_USERNAME DB_PASSWORD DB_MASTER_USERNAME DB_MASTER_PASSWORD; do
             if [ -z "${!name}" ]; then
               echo "::error::Secret '$name' ausente no Environment 'aws'."
               missing=1
@@ -46,8 +49,15 @@ jobs:
             echo "::error::Vars AWS_REGION e EKS_CLUSTER_NAME sao obrigatorias no Environment 'aws'."
             missing=1
           fi
+          case "${DB_URL}" in
+            *"sslmode=require"*) ;;
+            *)
+              echo "::error::DB_URL precisa incluir sslmode=require (output jdbc_url_template do Terraform)."
+              missing=1
+              ;;
+          esac
           if [ "$missing" -ne 0 ]; then
-            echo "Configure o Environment 'aws' (OIDC + secrets) antes de rodar o deploy. Ver docs em README § CI/CD Fase 2."
+            echo "Configure o Environment 'aws' (OIDC + secrets + access entry) antes do deploy. Ver README § CI/CD Fase 2."
             exit 1
           fi
 
@@ -60,7 +70,7 @@ jobs:
       - name: Instalar kubectl
         uses: azure/setup-kubectl@v4
         with:
-          version: "v1.31.0"
+          version: "v1.35.0"
 
       - name: kubeconfig do EKS
         run: |
@@ -69,32 +79,171 @@ jobs:
             --name "${{ vars.EKS_CLUSTER_NAME }}" \
             --region "${{ vars.AWS_REGION }}"
 
-      - name: Migrations Flyway (deploy do banco)
+      - name: Namespace, Secret real e manifestos (sem secret.yaml)
         env:
-          FLYWAY_URL: ${{ secrets.DB_URL }}
-          FLYWAY_USER: ${{ secrets.DB_USERNAME }}
-          FLYWAY_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          DB_URL: ${{ secrets.DB_URL }}
+          DB_USERNAME: ${{ secrets.DB_USERNAME }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
         run: |
           set -euo pipefail
-          # DB_URL no secret deve ser JDBC (jdbc:postgresql://host:5432/oficina).
-          docker run --rm \
-            -v "${{ github.workspace }}/src/main/resources/db/migration:/flyway/sql:ro" \
-            -e FLYWAY_URL \
-            -e FLYWAY_USER \
-            -e FLYWAY_PASSWORD \
-            flyway/flyway:10-alpine \
-            -locations=filesystem:/flyway/sql \
-            -connectRetries=10 \
-            migrate
+          kubectl apply -f k8s/namespace.yaml
+          kubectl -n "${{ env.K8S_NAMESPACE }}" create secret generic oficina-secrets \
+            --from-literal=DB_URL="${DB_URL}" \
+            --from-literal=DB_USERNAME="${DB_USERNAME}" \
+            --from-literal=DB_PASSWORD="${DB_PASSWORD}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          # Nao aplica k8s/secret.yaml — o placeholder CHANGE_ME sobrescreveria a senha real.
+          kubectl apply -f k8s/configmap.yaml \
+            -f k8s/deployment.yaml \
+            -f k8s/service.yaml \
+            -f k8s/hpa.yaml
 
-      - name: Aplicar manifestos Kubernetes
+      - name: Bootstrap da role oficina_app (Job no cluster)
+        env:
+          DB_URL: ${{ secrets.DB_URL }}
+          DB_USERNAME: ${{ secrets.DB_USERNAME }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          DB_MASTER_USERNAME: ${{ secrets.DB_MASTER_USERNAME }}
+          DB_MASTER_PASSWORD: ${{ secrets.DB_MASTER_PASSWORD }}
         run: |
           set -euo pipefail
-          kubectl apply -f k8s/
+          NS="${{ env.K8S_NAMESPACE }}"
+          kubectl -n "$NS" delete job oficina-db-bootstrap --ignore-not-found
+
+          kubectl -n "$NS" create secret generic oficina-db-master \
+            --from-literal=DB_URL="${DB_URL}" \
+            --from-literal=DB_USERNAME="${DB_USERNAME}" \
+            --from-literal=DB_PASSWORD="${DB_PASSWORD}" \
+            --from-literal=DB_MASTER_USERNAME="${DB_MASTER_USERNAME}" \
+            --from-literal=DB_MASTER_PASSWORD="${DB_MASTER_PASSWORD}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          printf '%s\n' \
+            '#!/bin/sh' \
+            'set -eu' \
+            'JDBC="${DB_URL#jdbc:postgresql://}"' \
+            'HOSTPORT="${JDBC%%/*}"' \
+            'REST="${JDBC#*/}"' \
+            'DBNAME="${REST%%\?*}"' \
+            'HOST="${HOSTPORT%%:*}"' \
+            'PORT="${HOSTPORT##*:}"' \
+            'export PGHOST="$HOST" PGPORT="$PORT" PGDATABASE="$DBNAME"' \
+            'export PGUSER="$DB_MASTER_USERNAME" PGPASSWORD="$DB_MASTER_PASSWORD" PGSSLMODE=require' \
+            'psql -v ON_ERROR_STOP=1 -v app_user="$DB_USERNAME" -v app_password="$DB_PASSWORD" -f /scripts/bootstrap.sql' \
+            > /tmp/oficina-db-bootstrap.sh
+
+          printf '%s\n' \
+            "SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'app_user', :'app_password')" \
+            "  WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'app_user') \\gexec" \
+            "SELECT format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'app_user', :'app_password') \\gexec" \
+            'ALTER SCHEMA public OWNER TO :"app_user";' \
+            'GRANT ALL ON SCHEMA public TO :"app_user";' \
+            "SELECT format('GRANT CREATE ON DATABASE %I TO %I', current_database(), :'app_user') \\gexec" \
+            > /tmp/oficina-db-bootstrap.sql
+
+          kubectl -n "$NS" create configmap oficina-db-bootstrap \
+            --from-file=bootstrap.sh=/tmp/oficina-db-bootstrap.sh \
+            --from-file=bootstrap.sql=/tmp/oficina-db-bootstrap.sql \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          # sed remove a indentacao do bloco no workflow (YAML precisa comecar na coluna 0).
+          cat <<EOF | sed 's/^          //' | kubectl apply -f -
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: oficina-db-bootstrap
+            namespace: ${NS}
+          spec:
+            backoffLimit: 1
+            ttlSecondsAfterFinished: 600
+            template:
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: bootstrap
+                    image: postgres:17-alpine
+                    envFrom:
+                      - secretRef:
+                          name: oficina-db-master
+                    command: ["sh", "/scripts/bootstrap.sh"]
+                    volumeMounts:
+                      - name: scripts
+                        mountPath: /scripts
+                        readOnly: true
+                volumes:
+                  - name: scripts
+                    configMap:
+                      name: oficina-db-bootstrap
+                      defaultMode: 0755
+          EOF
+
+          kubectl -n "$NS" wait --for=condition=complete job/oficina-db-bootstrap --timeout=180s
+          kubectl -n "$NS" delete secret oficina-db-master --ignore-not-found
+          kubectl -n "$NS" delete configmap oficina-db-bootstrap --ignore-not-found
+
+      - name: Migrations Flyway (Job no cluster)
+        run: |
+          set -euo pipefail
+          NS="${{ env.K8S_NAMESPACE }}"
+          kubectl -n "$NS" delete job oficina-flyway --ignore-not-found
+          kubectl -n "$NS" create configmap oficina-flyway-sql \
+            --from-file=src/main/resources/db/migration \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          cat <<EOF | sed 's/^          //' | kubectl apply -f -
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: oficina-flyway
+            namespace: ${NS}
+          spec:
+            backoffLimit: 1
+            ttlSecondsAfterFinished: 600
+            template:
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: flyway
+                    image: flyway/flyway:10-alpine
+                    env:
+                      - name: FLYWAY_URL
+                        valueFrom:
+                          secretKeyRef:
+                            name: oficina-secrets
+                            key: DB_URL
+                      - name: FLYWAY_USER
+                        valueFrom:
+                          secretKeyRef:
+                            name: oficina-secrets
+                            key: DB_USERNAME
+                      - name: FLYWAY_PASSWORD
+                        valueFrom:
+                          secretKeyRef:
+                            name: oficina-secrets
+                            key: DB_PASSWORD
+                    volumeMounts:
+                      - name: sql
+                        mountPath: /flyway/sql
+                        readOnly: true
+                    args:
+                      - -locations=filesystem:/flyway/sql
+                      - -connectRetries=10
+                      - migrate
+                volumes:
+                  - name: sql
+                    configMap:
+                      name: oficina-flyway-sql
+          EOF
+
+          kubectl -n "$NS" wait --for=condition=complete job/oficina-flyway --timeout=300s
+
+      - name: Imagem e rollout
+        run: |
+          set -euo pipefail
           kubectl -n "${{ env.K8S_NAMESPACE }}" set image \
             "deployment/${{ env.K8S_DEPLOYMENT }}" \
             "oficina=${{ env.IMAGE_NAME }}:${{ inputs.image_tag }}"
           kubectl -n "${{ env.K8S_NAMESPACE }}" rollout status \
             "deployment/${{ env.K8S_DEPLOYMENT }}" \
             --timeout=300s
-          kubectl -n "${{ env.K8S_NAMESPACE }}" get pods,svc,hpa
+          kubectl -n "${{ env.K8S_NAMESPACE }}" get pods,svc,hpa,jobs
