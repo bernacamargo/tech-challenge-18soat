@@ -49,6 +49,12 @@ output "rds_db_name" {
 }
 
 output "jdbc_url_template" {
-  description = "Template JDBC para a aplicação (preencher usuário/senha via Secret do k8s)."
-  value       = "jdbc:postgresql://${aws_db_instance.this.address}:${aws_db_instance.this.port}/${aws_db_instance.this.db_name}"
+  description = "Template JDBC com sslmode=require (Secret do k8s e Jobs de bootstrap/Flyway)."
+  value       = "jdbc:postgresql://${aws_db_instance.this.address}:${aws_db_instance.this.port}/${aws_db_instance.this.db_name}?sslmode=require"
+}
+
+output "rds_master_username" {
+  description = "Usuário master do RDS (bootstrap da role oficina_app no Job do deploy)."
+  value       = aws_db_instance.this.username
+  sensitive   = true
 }

@@ -70,6 +70,11 @@ resource "aws_eks_cluster" "this" {
   role_arn = aws_iam_role.eks_cluster.arn
   version  = var.eks_cluster_version
 
+  access_config {
+    authentication_mode                         = "API_AND_CONFIG_MAP"
+    bootstrap_cluster_creator_admin_permissions = true
+  }
+
   vpc_config {
     subnet_ids              = concat(aws_subnet.private[*].id, aws_subnet.public[*].id)
     endpoint_private_access = true
@@ -112,4 +117,44 @@ resource "aws_eks_node_group" "default" {
   tags = {
     Name = "${local.name_prefix}-node-default"
   }
+}
+
+# Community add-on: métricas de CPU/memória para o HPA (k8s/hpa.yaml).
+# Sem o metrics-server o HPA sobe e fica FailedGetResourceMetric.
+resource "aws_eks_addon" "metrics_server" {
+  cluster_name = aws_eks_cluster.this.name
+  addon_name   = "metrics-server"
+
+  depends_on = [
+    aws_eks_node_group.default,
+  ]
+
+  tags = {
+    Name = "${local.name_prefix}-metrics-server"
+  }
+}
+
+# Role OIDC do GitHub Actions (Environment aws). Vazio = só o criador do cluster tem admin.
+resource "aws_eks_access_entry" "deploy" {
+  count = var.deploy_principal_arn == "" ? 0 : 1
+
+  cluster_name  = aws_eks_cluster.this.name
+  principal_arn = var.deploy_principal_arn
+  type          = "STANDARD"
+}
+
+resource "aws_eks_access_policy_association" "deploy_admin" {
+  count = var.deploy_principal_arn == "" ? 0 : 1
+
+  cluster_name  = aws_eks_cluster.this.name
+  principal_arn = var.deploy_principal_arn
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+
+  access_scope {
+    type = "cluster"
+  }
+
+  depends_on = [
+    aws_eks_access_entry.deploy,
+  ]
 }
