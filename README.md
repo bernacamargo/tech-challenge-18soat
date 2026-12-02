@@ -1,10 +1,11 @@
 # oficina — Sistema Integrado de Atendimento e Execução de Serviços
 
 Back-end (MVP) do sistema de gestão de uma oficina mecânica: ordens de serviço, clientes,
-veículos, serviços, peças e estoque — Tech Challenge da Fase 1 do curso **SOAT (Software
+veículos, serviços, peças e estoque — Tech Challenge das Fases 1 e 2 do curso **SOAT (Software
 Architecture)**, **Grupo 117**.
 
 > Documentação DDD (Miro, acesso público): **[board público do grupo](https://miro.com/app/board/uXjVHnu_abs=/?share_link_id=659633037228)**
+> Collection das APIs (Postman/Insomnia): **[docs/api/postman/](docs/api/postman/)** — ver [Collection das APIs](#collection-das-apis)
 > Vídeo da entrega: **[LINK DO VÍDEO — preencher]**
 
 ## Objetivo do projeto
@@ -139,6 +140,8 @@ Os detalhes da carga estão na seção [Catálogo de demonstração](#catálogo-
 
 O token, as chamadas de exemplo e os códigos esperados estão em [Procedimento de autenticação](#procedimento-de-autenticação). No Swagger, em **Authorize**, cole só o valor do `access_token` (sem o prefixo `Bearer`); para copiar sem exibir, use `printf %s "$TOKEN" | pbcopy` (macOS) ou `printf %s "$TOKEN" | xclip -selection clipboard` (Linux).
 
+Para exercitar todas as rotas sem montar as chamadas à mão, use a [collection das APIs](#collection-das-apis): ela obtém e renova os tokens sozinha.
+
 O e-mail do orçamento aparece no MailPit depois que a OS chega em `AGUARDANDO_APROVACAO` com contato cadastrado. O guia está em [docs/implementacao/notificacao-orcamento-email.md](docs/implementacao/notificacao-orcamento-email.md).
 
 ## E-mail do orçamento
@@ -198,6 +201,56 @@ As regras completas do repositório continuam em [AGENTS.md](AGENTS.md).
 ## Acesso ao Swagger / documentação da API
 
 Com a aplicação no ar: **http://localhost:8080/swagger-ui.html** (OpenAPI em `/v3/api-docs`).
+
+### Collection das APIs
+
+A collection versionada em [`docs/api/postman/`](docs/api/postman/) cobre todas as rotas da API
+e roda o fluxo da OS de ponta a ponta, com asserções de status HTTP e do status da OS em cada passo.
+
+| Arquivo | Conteúdo |
+|---|---|
+| [`oficina.postman_collection.json`](docs/api/postman/oficina.postman_collection.json) | collection (formato Postman v2.1, importável também no Insomnia) |
+| [`oficina-local.postman_environment.json`](docs/api/postman/oficina-local.postman_environment.json) | environment local: `baseUrl`, `keycloakUrl`, `realm`, `clientId` e `senhaDemo` (vazia) |
+
+Como usar no Postman:
+
+1. Suba a stack (`docker compose --profile full up -d --build --wait`, ou o perfil `dev` com a API pelo Maven).
+2. **Import** dos dois arquivos e selecione o environment `oficina-local`.
+3. Preencha `senhaDemo` com a senha dos usuários do realm `oficina`, da [tabela de credenciais](#credenciais-de-demonstração-somente-local). O arquivo versionado não traz a senha.
+4. Rode a collection inteira (**Run collection**) ou as pastas em ordem.
+
+Antes de cada requisição, um script da collection obtém no Keycloak os tokens de `atendente`,
+`mecanico` e `administrador` e os renova quando vencem (15 minutos). Cada requisição usa o token
+do Perfil que a rota exige. Se o Keycloak recusar a senha, o script não insiste com a mesma senha,
+para não bloquear os usuários (5 erros bloqueiam; ver [desbloqueio](#desbloqueio-de-usuário)).
+
+| Pasta | O que demonstra |
+|---|---|
+| 00 Autenticação (Keycloak) | chamada de token de cada Perfil e o Perfil nas claims |
+| 01 Saúde | `/api/health` e `/actuator/health` (os mesmos das probes do Kubernetes) |
+| 02 Fluxo completo da OS | cadastra serviço e peça, abre a OS com listas de itens e reserva de estoque, diagnóstico, orçamento, aprovação pública do cliente, baixa do estoque, listagem priorizada, finalização e entrega |
+| 03 Rejeição do orçamento | submissão direta para aprovação, rejeição pública com motivo e devolução da reserva |
+| 04 Clientes e veículos | CRUD completo, `403` para `MECANICO` e `401` sem token |
+| 05 Catálogo e estoque | CRUD de serviços e peças/insumos, entrada no estoque e `403` para `ATENDENTE` |
+| 06 Exclusão lógica da OS | exclusão só por `ADMINISTRADOR`, `404` depois e reserva liberada |
+
+As pastas 03 e 06 usam o serviço e a peça criados na pasta 02. CPF e placa são gerados a cada
+execução (com dígitos verificadores válidos), então a collection pode rodar várias vezes no mesmo banco.
+Rodada inteira no Runner, a pasta 02 aprova o orçamento antes do envio do e-mail, e a notificação
+pendente é cancelada ([ADR 0018](docs/adr/0018-cancelamento-notificacao-orcamento-decidido.md)); para
+ver o e-mail no MailPit, execute os passos um a um e espere alguns segundos antes de aprovar.
+
+Pela linha de comando, com o [newman](https://github.com/postmanlabs/newman) (requer Node.js) e a
+senha em `SENHA_DEMO`, como no [procedimento de autenticação](#procedimento-de-autenticação):
+
+```bash
+npx newman run docs/api/postman/oficina.postman_collection.json \
+  -e docs/api/postman/oficina-local.postman_environment.json \
+  --env-var "senhaDemo=$SENHA_DEMO"
+```
+
+Para outro ambiente (por exemplo, a API publicada no cluster), troque `baseUrl` e `keycloakUrl`
+no environment, ou passe `--env-var baseUrl=...` e `--env-var keycloakUrl=...` no newman.
 
 ## Decisão e justificativa do banco de dados escolhido
 
@@ -311,6 +364,7 @@ Mais detalhes da integração em [ADR 0019](docs/adr/0019-integracao-operacional
 
 ```
 docs/adr/          decisões arquiteturais (ADRs)
+docs/api/          guia das rotas de OS e collection das APIs (postman/)
 docs/ddd/          linguagem ubíqua, glossário e event storming por fluxo
 docs/diagramas/    diagramas C4 e de domínio
 keycloak/          realm-oficina.json e postgres-init.sql (realm versionado, sem senhas nem chaves) reais: os usuários usam só a senha de demonstração
