@@ -5,7 +5,7 @@ A abertura avisa que a OS foi recebida. Diagnóstico, execução, finalização 
 têm texto próprio. Aguardando aprovação mantém o snapshot de itens e total, sem link
 para aprovar ou rejeitar. A rejeição do orçamento gera um e-mail distinto
 (`ORCAMENTO_REJEITADO`), porque o status da OS não muda. A decisão está no
-[ADR 0025](../adr/0025-notificacao-por-status-da-os.md).
+[ADR 0027](../adr/0027-notificacao-por-status-da-os.md).
 
 A fila aceita várias notificações da mesma OS. A idempotência é por `(ordem_de_servico_id, status)`:
 repetir a transição não cria outra linha. Uma solicitação de aprovação ainda não enviada

@@ -1,4 +1,4 @@
-# ADR 0025 — E-mail ao cliente em cada mudança de status da OS
+# ADR 0027 — E-mail ao cliente em cada mudança de status da OS
 
 - Status: Proposto
 - Data: 2026-11-18
@@ -18,7 +18,7 @@ Os casos de uso que criam a OS ou mudam a situação dela chamam `NotificacaoPor
 depois de salvar, na mesma transação. A situação é o status atual. Na rejeição, o status
 permanece Aguardando aprovação e a chave de idempotência é `ORCAMENTO_REJEITADO`.
 
-A migration V13 preenche as linhas já gravadas com `AGUARDANDO_APROVACAO`, remove a
+A migration V14 preenche as linhas já gravadas com `AGUARDANDO_APROVACAO`, remove a
 unicidade só da OS e cria `UNIQUE (ordem_de_servico_id, status)`. Repetir a mesma
 transição não gera outra linha. Transições diferentes da mesma OS passam a ser gravadas.
 

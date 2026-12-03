@@ -41,7 +41,7 @@ as camadas `domain` (regras de negócio puras), `application` (casos de uso e po
 - **Java 21**, **Spring Boot 3.5.x** (Web, Data JPA, Security, Validation, Actuator)
 - **PostgreSQL 17** + **Flyway** (migrations) + Spring Data JPA
 - **springdoc-openapi** (Swagger UI)
-- **Notificações por e-mail**: servidor SMTP local **MailPit** em Docker (envio real via SMTP, e-mails visualizados em UI própria), compartilhado pela aplicação (cada mudança de status da OS, [ADR 0007](docs/adr/0007-notificacoes-smtp-local.md), [ADR 0017](docs/adr/0017-notificacao-orcamento-email.md) e [ADR 0025](docs/adr/0025-notificacao-por-status-da-os.md)) e pelo Keycloak (e-mails de ação de conta)
+- **Notificações por e-mail**: servidor SMTP local **MailPit** em Docker (envio real via SMTP, e-mails visualizados em UI própria), compartilhado pela aplicação (cada mudança de status da OS, [ADR 0007](docs/adr/0007-notificacoes-smtp-local.md), [ADR 0017](docs/adr/0017-notificacao-orcamento-email.md) e [ADR 0027](docs/adr/0027-notificacao-por-status-da-os.md)) e pelo Keycloak (e-mails de ação de conta)
 - **Keycloak** (autenticação e Perfis; [ADR 0006](docs/adr/0006-keycloak-autenticacao-autorizacao.md) e [ADR 0019](docs/adr/0019-integracao-operacional-keycloak.md)): a API valida o access token RS256 pelo JWKS
 - **Testcontainers** (testes de integração com PostgreSQL real)
 - **JaCoCo** (gate de 80% de cobertura em domain/application), **SonarCloud** (qualidade),
@@ -151,7 +151,7 @@ Cadastros antigos sem contato continuam funcionando; a mensagem aguarda a inclus
 do e-mail. Falhas SMTP são retentadas. A solicitação de aprovação ainda pendente
 é cancelada se o orçamento já foi decidido. Veja o
 [guia de notificações](docs/implementacao/notificacao-orcamento-email.md) e o
-[ADR 0025](docs/adr/0025-notificacao-por-status-da-os.md).
+[ADR 0027](docs/adr/0027-notificacao-por-status-da-os.md).
 
 ## Catálogo de demonstração (opcional)
 
