@@ -1,7 +1,8 @@
-# Deploy Fase 2: bootstrap oficina_app + Flyway + kubectl apply dos manifests em /k8s.
+# Deploy Fase 2: Keycloak + bootstrap das roles + Flyway + kubectl apply dos manifests em /k8s.
 # Mapa CI/CD do enunciado: ci.yml (build/testes) + release.yml (imagem GHCR) + este workflow.
 # Sem credenciais no repositório — GitHub Environment `aws` + OIDC (ADR 0025).
 # Flyway e bootstrap rodam como Jobs DENTRO do cluster (RDS em subnet privada).
+# Keycloak no cluster, schema keycloak do mesmo RDS (#115, ADR 0028).
 name: deploy
 
 on:
@@ -36,10 +37,14 @@ jobs:
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           DB_MASTER_USERNAME: ${{ secrets.DB_MASTER_USERNAME }}
           DB_MASTER_PASSWORD: ${{ secrets.DB_MASTER_PASSWORD }}
+          KEYCLOAK_DB_PASSWORD: ${{ secrets.KEYCLOAK_DB_PASSWORD }}
+          KEYCLOAK_ADMIN_PASSWORD: ${{ secrets.KEYCLOAK_ADMIN_PASSWORD }}
+          KEYCLOAK_PUBLIC_URL: ${{ vars.KEYCLOAK_PUBLIC_URL }}
         run: |
           set -euo pipefail
           missing=0
-          for name in AWS_ROLE_ARN DB_URL DB_USERNAME DB_PASSWORD DB_MASTER_USERNAME DB_MASTER_PASSWORD; do
+          for name in AWS_ROLE_ARN DB_URL DB_USERNAME DB_PASSWORD DB_MASTER_USERNAME DB_MASTER_PASSWORD \
+                      KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD; do
             if [ -z "${!name}" ]; then
               echo "::error::Secret '$name' ausente no Environment 'aws'."
               missing=1
@@ -56,6 +61,11 @@ jobs:
               missing=1
               ;;
           esac
+          # Opcional: endereço público fixo do Keycloak (DNS/HTTPS próprios). Vazio = hostname do LoadBalancer.
+          if [ -n "${KEYCLOAK_PUBLIC_URL}" ] && ! printf '%s' "${KEYCLOAK_PUBLIC_URL}" | grep -Eq '^https?://[^/]+$'; then
+            echo "::error::Var KEYCLOAK_PUBLIC_URL deve ser só esquema e host (ex.: https://auth.exemplo.com), sem caminho nem barra final."
+            missing=1
+          fi
           if [ "$missing" -ne 0 ]; then
             echo "Configure o Environment 'aws' (OIDC + secrets + access entry) antes do deploy. Ver README § CI/CD Fase 2."
             exit 1
@@ -79,11 +89,45 @@ jobs:
             --name "${{ vars.EKS_CLUSTER_NAME }}" \
             --region "${{ vars.AWS_REGION }}"
 
+      - name: Endereço público do Keycloak (issuer)
+        env:
+          KEYCLOAK_PUBLIC_URL: ${{ vars.KEYCLOAK_PUBLIC_URL }}
+        run: |
+          set -euo pipefail
+          NS="${{ env.K8S_NAMESPACE }}"
+          kubectl apply -f k8s/namespace.yaml -f k8s/keycloak-service.yaml
+          URL="${KEYCLOAK_PUBLIC_URL}"
+          if [ -z "$URL" ]; then
+            # O hostname do LoadBalancer é estável enquanto o Service keycloak existir.
+            HOST=""
+            for _ in $(seq 1 60); do
+              HOST="$(kubectl -n "$NS" get svc keycloak -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"
+              [ -n "$HOST" ] || HOST="$(kubectl -n "$NS" get svc keycloak -o jsonpath='{.status.loadBalancer.ingress[0].ip}')"
+              [ -n "$HOST" ] && break
+              sleep 10
+            done
+            if [ -z "$HOST" ]; then
+              echo "::error::LoadBalancer do Service keycloak sem endereço após 10 min."
+              exit 1
+            fi
+            URL="http://${HOST}"
+          fi
+          # Se o endereço mudou (Service recriado ou var alterada), Keycloak e API precisam reiniciar.
+          ANTERIOR="$(kubectl -n "$NS" get configmap keycloak-config -o jsonpath='{.data.KC_HOSTNAME}' 2>/dev/null || true)"
+          echo "KEYCLOAK_URL=${URL}" >> "$GITHUB_ENV"
+          if [ -n "$ANTERIOR" ] && [ "$ANTERIOR" != "$URL" ]; then
+            echo "::notice::Endereço do Keycloak mudou de ${ANTERIOR} para ${URL}; Keycloak e API serão reiniciados."
+            echo "KEYCLOAK_URL_MUDOU=true" >> "$GITHUB_ENV"
+          fi
+          echo "Issuer: ${URL}/realms/oficina"
+
       - name: Namespace, Secret real e manifestos (sem secret.yaml)
         env:
           DB_URL: ${{ secrets.DB_URL }}
           DB_USERNAME: ${{ secrets.DB_USERNAME }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          KEYCLOAK_DB_PASSWORD: ${{ secrets.KEYCLOAK_DB_PASSWORD }}
+          KEYCLOAK_ADMIN_PASSWORD: ${{ secrets.KEYCLOAK_ADMIN_PASSWORD }}
         run: |
           set -euo pipefail
           kubectl apply -f k8s/namespace.yaml
@@ -92,19 +136,29 @@ jobs:
             --from-literal=DB_USERNAME="${DB_USERNAME}" \
             --from-literal=DB_PASSWORD="${DB_PASSWORD}" \
             --dry-run=client -o yaml | kubectl apply -f -
+          # Keycloak usa o mesmo JDBC do RDS (sslmode=require) com a role keycloak (ADR 0020/0028).
+          kubectl -n "${{ env.K8S_NAMESPACE }}" create secret generic keycloak-secrets \
+            --from-literal=KC_DB_URL="${DB_URL}" \
+            --from-literal=KC_DB_PASSWORD="${KEYCLOAK_DB_PASSWORD}" \
+            --from-literal=KC_BOOTSTRAP_ADMIN_USERNAME=admin \
+            --from-literal=KC_BOOTSTRAP_ADMIN_PASSWORD="${KEYCLOAK_ADMIN_PASSWORD}" \
+            --dry-run=client -o yaml | kubectl apply -f -
           # Nao aplica k8s/secret.yaml — o placeholder CHANGE_ME sobrescreveria a senha real.
-          kubectl apply -f k8s/configmap.yaml \
+          # O issuer do ConfigMap da API sai do passo anterior (placeholder KEYCLOAK_PUBLIC_URL).
+          sed "s|KEYCLOAK_PUBLIC_URL|${KEYCLOAK_URL}|g" k8s/configmap.yaml | kubectl apply -f -
+          kubectl apply \
             -f k8s/deployment.yaml \
             -f k8s/service.yaml \
             -f k8s/hpa.yaml
 
-      - name: Bootstrap da role oficina_app (Job no cluster)
+      - name: Bootstrap das roles oficina_app e keycloak (Job no cluster)
         env:
           DB_URL: ${{ secrets.DB_URL }}
           DB_USERNAME: ${{ secrets.DB_USERNAME }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           DB_MASTER_USERNAME: ${{ secrets.DB_MASTER_USERNAME }}
           DB_MASTER_PASSWORD: ${{ secrets.DB_MASTER_PASSWORD }}
+          KEYCLOAK_DB_PASSWORD: ${{ secrets.KEYCLOAK_DB_PASSWORD }}
         run: |
           set -euo pipefail
           NS="${{ env.K8S_NAMESPACE }}"
@@ -116,6 +170,7 @@ jobs:
             --from-literal=DB_PASSWORD="${DB_PASSWORD}" \
             --from-literal=DB_MASTER_USERNAME="${DB_MASTER_USERNAME}" \
             --from-literal=DB_MASTER_PASSWORD="${DB_MASTER_PASSWORD}" \
+            --from-literal=KEYCLOAK_DB_PASSWORD="${KEYCLOAK_DB_PASSWORD}" \
             --dry-run=client -o yaml | kubectl apply -f -
 
           printf '%s\n' \
@@ -129,16 +184,28 @@ jobs:
             'PORT="${HOSTPORT##*:}"' \
             'export PGHOST="$HOST" PGPORT="$PORT" PGDATABASE="$DBNAME"' \
             'export PGUSER="$DB_MASTER_USERNAME" PGPASSWORD="$DB_MASTER_PASSWORD" PGSSLMODE=require' \
-            'psql -v ON_ERROR_STOP=1 -v app_user="$DB_USERNAME" -v app_password="$DB_PASSWORD" -f /scripts/bootstrap.sql' \
+            'psql -v ON_ERROR_STOP=1 -v app_user="$DB_USERNAME" -v app_password="$DB_PASSWORD" -v kc_password="$KEYCLOAK_DB_PASSWORD" -f /scripts/bootstrap.sql' \
             > /tmp/oficina-db-bootstrap.sh
 
+          # Idempotente e compatível com o master do RDS (sem SUPERUSER): roles novas já nascem
+          # NOSUPERUSER/NOREPLICATION/NOBYPASSRLS, e só superusuário pode citar esses atributos;
+          # no PG16+ o master precisa de SET ROLE no novo dono para transferir um schema.
+          # Mesmo isolamento do compose (ADR 0020): public só da oficina_app, keycloak só da keycloak.
           printf '%s\n' \
             "SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'app_user', :'app_password')" \
             "  WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'app_user') \\gexec" \
-            "SELECT format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'app_user', :'app_password') \\gexec" \
+            "SELECT format('ALTER ROLE %I WITH LOGIN NOCREATEDB NOCREATEROLE PASSWORD %L', :'app_user', :'app_password') \\gexec" \
+            "SELECT format('GRANT %I TO CURRENT_USER', :'app_user') \\gexec" \
             'ALTER SCHEMA public OWNER TO :"app_user";' \
             'GRANT ALL ON SCHEMA public TO :"app_user";' \
             "SELECT format('GRANT CREATE ON DATABASE %I TO %I', current_database(), :'app_user') \\gexec" \
+            "SELECT format('CREATE ROLE keycloak LOGIN PASSWORD %L', :'kc_password')" \
+            "  WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'keycloak') \\gexec" \
+            "SELECT format('ALTER ROLE keycloak WITH LOGIN NOCREATEDB NOCREATEROLE PASSWORD %L', :'kc_password') \\gexec" \
+            'GRANT keycloak TO CURRENT_USER;' \
+            'CREATE SCHEMA IF NOT EXISTS keycloak AUTHORIZATION keycloak;' \
+            "SELECT format('ALTER ROLE keycloak IN DATABASE %I SET search_path = keycloak', current_database()) \\gexec" \
+            'REVOKE ALL ON SCHEMA public FROM PUBLIC;' \
             > /tmp/oficina-db-bootstrap.sql
 
           kubectl -n "$NS" create configmap oficina-db-bootstrap \
@@ -146,8 +213,9 @@ jobs:
             --from-file=bootstrap.sql=/tmp/oficina-db-bootstrap.sql \
             --dry-run=client -o yaml | kubectl apply -f -
 
-          # sed remove a indentacao do bloco no workflow (YAML precisa comecar na coluna 0).
-          cat <<EOF | sed 's/^          //' | kubectl apply -f -
+          # O bloco run: ja chega sem a indentacao do workflow; o heredoc vai para o kubectl como esta
+          # (um sed extra para tirar 10 espacos quebrava o aninhamento do Job).
+          cat <<EOF | kubectl apply -f -
           apiVersion: batch/v1
           kind: Job
           metadata:
@@ -181,6 +249,28 @@ jobs:
           kubectl -n "$NS" delete secret oficina-db-master --ignore-not-found
           kubectl -n "$NS" delete configmap oficina-db-bootstrap --ignore-not-found
 
+      - name: Keycloak (realm e rollout)
+        run: |
+          set -euo pipefail
+          NS="${{ env.K8S_NAMESPACE }}"
+          # Fonte única do realm: keycloak/realm-oficina.json. Sem certificado no Terraform mínimo
+          # o Keycloak responde em HTTP; sslRequired=external recusaria o login vindo da internet
+          # (desvio registrado na ADR 0028). Com KEYCLOAK_PUBLIC_URL em https o realm vai como está.
+          case "${KEYCLOAK_URL}" in
+            http://*) jq '.sslRequired = "none"' keycloak/realm-oficina.json > /tmp/realm-oficina.json ;;
+            *) cp keycloak/realm-oficina.json /tmp/realm-oficina.json ;;
+          esac
+          kubectl -n "$NS" create configmap keycloak-realm \
+            --from-file=realm-oficina.json=/tmp/realm-oficina.json \
+            --dry-run=client -o yaml | kubectl apply -f -
+          sed "s|KEYCLOAK_PUBLIC_URL|${KEYCLOAK_URL}|g" k8s/keycloak-configmap.yaml | kubectl apply -f -
+          kubectl apply -f k8s/keycloak-deployment.yaml
+          if [ "${KEYCLOAK_URL_MUDOU:-false}" = "true" ]; then
+            kubectl -n "$NS" rollout restart deployment/keycloak
+          fi
+          # Primeira subida cria o schema do Keycloak no RDS e importa o realm.
+          kubectl -n "$NS" rollout status deployment/keycloak --timeout=900s
+
       - name: Migrations Flyway (Job no cluster)
         run: |
           set -euo pipefail
@@ -190,7 +280,7 @@ jobs:
             --from-file=src/main/resources/db/migration \
             --dry-run=client -o yaml | kubectl apply -f -
 
-          cat <<EOF | sed 's/^          //' | kubectl apply -f -
+          cat <<EOF | kubectl apply -f -
           apiVersion: batch/v1
           kind: Job
           metadata:
@@ -243,7 +333,12 @@ jobs:
           kubectl -n "${{ env.K8S_NAMESPACE }}" set image \
             "deployment/${{ env.K8S_DEPLOYMENT }}" \
             "oficina=${{ env.IMAGE_NAME }}:${{ inputs.image_tag }}"
+          # Mesma imagem não gera rollout; o issuer novo só entra com o restart.
+          if [ "${KEYCLOAK_URL_MUDOU:-false}" = "true" ]; then
+            kubectl -n "${{ env.K8S_NAMESPACE }}" rollout restart "deployment/${{ env.K8S_DEPLOYMENT }}"
+          fi
           kubectl -n "${{ env.K8S_NAMESPACE }}" rollout status \
             "deployment/${{ env.K8S_DEPLOYMENT }}" \
             --timeout=300s
           kubectl -n "${{ env.K8S_NAMESPACE }}" get pods,svc,hpa,jobs
+          echo "Keycloak: ${KEYCLOAK_URL} (token em ${KEYCLOAK_URL}/realms/oficina/protocol/openid-connect/token)"

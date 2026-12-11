@@ -7,6 +7,7 @@ import io.swagger.v3.oas.models.responses.ApiResponse;
 import io.swagger.v3.oas.models.responses.ApiResponses;
 import io.swagger.v3.oas.models.security.SecurityScheme;
 import org.springdoc.core.customizers.OpenApiCustomizer;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -14,15 +15,16 @@ import org.springframework.context.annotation.Configuration;
 public class OpenApiConfig {
 
     public static final String BEARER_JWT = "bearer-jwt";
-    static final String URL_TOKEN = "http://localhost:8081/realms/oficina/protocol/openid-connect/token";
+    /** Endpoint de token relativo ao issuer: local, http://localhost:8081/realms/oficina/...; no cluster, o do Keycloak do ambiente (#115). */
+    static final String CAMINHO_TOKEN = "/protocol/openid-connect/token";
     static final String RESPOSTA_401 = "Autenticação necessária";
     static final String RESPOSTA_403 = "Perfil sem permissão";
     static final String DESCRICAO_BEARER = """
             Access token JWT emitido pelo Keycloak (realm `oficina`, client publico `oficina-api`).
 
-            1. Obtenha o token (password grant, habilitado apenas para demonstracao local):
+            1. Obtenha o token (password grant, habilitado apenas para demonstracao):
 
-                curl -s -X POST http://localhost:8081/realms/oficina/protocol/openid-connect/token \\
+                curl -s -X POST %s \\
                   -d grant_type=password -d client_id=oficina-api \\
                   -d username=atendente -d password='<senha de demonstracao>' | jq -r .access_token
 
@@ -34,8 +36,13 @@ public class OpenApiConfig {
             O token vale 15 minutos. Sem token a API responde 401; com perfil sem permissão, 403.
             """;
 
+    /** URL do token montada a partir do issuer validado pela API (o mesmo do claim iss). */
+    static String urlToken(String issuerUri) {
+        return issuerUri.replaceAll("/+$", "") + CAMINHO_TOKEN;
+    }
+
     @Bean
-    OpenAPI oficinaOpenApi() {
+    OpenAPI oficinaOpenApi(@Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri}") String issuerUri) {
         return new OpenAPI()
                 .info(new Info()
                         .title("Oficina")
@@ -45,7 +52,7 @@ public class OpenApiConfig {
                         .type(SecurityScheme.Type.HTTP)
                         .scheme("bearer")
                         .bearerFormat("JWT")
-                        .description(DESCRICAO_BEARER)));
+                        .description(DESCRICAO_BEARER.formatted(urlToken(issuerUri)))));
     }
 
     /**
