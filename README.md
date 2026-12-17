@@ -241,9 +241,11 @@ para não bloquear os usuários (5 erros bloqueiam; ver [desbloqueio](#desbloque
 
 As pastas 03 e 06 usam o serviço e a peça criados na pasta 02. CPF e placa são gerados a cada
 execução (com dígitos verificadores válidos), então a collection pode rodar várias vezes no mesmo banco.
-Rodada inteira no Runner, a pasta 02 aprova o orçamento antes do envio do e-mail, e a notificação
-pendente é cancelada ([ADR 0018](docs/adr/0018-cancelamento-notificacao-orcamento-decidido.md)); para
-ver o e-mail no MailPit, execute os passos um a um e espere alguns segundos antes de aprovar.
+Cada mudança de status gera um e-mail no MailPit ([ADR 0027](docs/adr/0027-notificacao-por-status-da-os.md)).
+Rodada inteira no Runner, a pasta 02 aprova o orçamento antes de o e-mail de aprovação sair, e esse
+e-mail é cancelado ([ADR 0018](docs/adr/0018-cancelamento-notificacao-orcamento-decidido.md)); os das
+demais transições chegam normalmente. Para ver também o do orçamento, execute os passos um a um e
+espere alguns segundos antes de aprovar.
 
 Pela linha de comando, com o [newman](https://github.com/postmanlabs/newman) (requer Node.js) e a
 senha em `SENHA_DEMO`, como no [procedimento de autenticação](#procedimento-de-autenticação):

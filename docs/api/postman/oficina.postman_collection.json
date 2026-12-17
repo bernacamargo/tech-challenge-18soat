@@ -825,7 +825,7 @@
                 }
               ]
             },
-            "description": "Gera o orçamento e agenda o e-mail ao cliente, enviado em até 5 s (MailPit em http://localhost:8025). Se a pasta rodar inteira no Runner, a aprovação chega antes do envio e a notificação pendente é cancelada (ADR 0018); para ver o e-mail, execute os passos um a um e espere alguns segundos antes de aprovar."
+            "description": "Gera o orçamento e agenda o e-mail de aprovação ao cliente, enviado em até 5 s (MailPit em http://localhost:8025). Se a pasta rodar inteira no Runner, a aprovação chega antes do envio e esse e-mail é cancelado (ADR 0018); os e-mails das demais mudanças de status chegam normalmente (ADR 0027). Para ver também o do orçamento, execute os passos um a um e espere alguns segundos antes de aprovar."
           }
         },
         {
