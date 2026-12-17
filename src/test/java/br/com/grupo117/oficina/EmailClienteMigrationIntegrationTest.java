@@ -60,7 +60,7 @@ class EmailClienteMigrationIntegrationTest extends AbstractIntegrationTest {
     void atualizaV12PermiteVariasNotificacoesPorOsEPreservaOOrcamento() {
         String schema = "upgrade_status_" + UUID.randomUUID().toString().replace("-", "");
         try {
-            Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema).target("12").load().migrate();
+            Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema).target("13").load().migrate();
             jdbc.update("INSERT INTO " + schema + ".cliente(cpf_cnpj, nome) VALUES ('52998224725', 'Maria')");
             jdbc.update("INSERT INTO " + schema + ".veiculo(placa, marca, modelo, ano, cpf_cnpj_cliente) "
                     + "VALUES ('ABC1D23', 'Fiat', 'Uno', 2012, '52998224725')");
@@ -70,7 +70,7 @@ class EmailClienteMigrationIntegrationTest extends AbstractIntegrationTest {
             jdbc.update("INSERT INTO " + schema + ".notificacao_orcamento"
                     + "(id, ordem_de_servico_id, cliente_id, assunto, corpo) "
                     + "VALUES (?, ?, '52998224725', 'Orcamento', 'Snapshot original')", UUID.randomUUID(), osId);
-            var resultado = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema).load().migrate();
+            var resultado = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema).target("14").load().migrate();
             assertThat(resultado.migrationsExecuted).isEqualTo(1);
             assertThat(jdbc.queryForObject("SELECT status FROM " + schema
                     + ".notificacao_orcamento WHERE corpo = 'Snapshot original'", String.class))
