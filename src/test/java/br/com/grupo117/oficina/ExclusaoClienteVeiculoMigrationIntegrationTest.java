@@ -25,7 +25,7 @@ class ExclusaoClienteVeiculoMigrationIntegrationTest extends AbstractIntegration
                     + ".veiculo (placa, marca, modelo, ano, cpf_cnpj_cliente) values ('ABC1D23', 'Fiat', 'Uno', 2012, '52998224725')");
 
             var resultado = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema)
-                    .load().migrate();
+                    .target("13").load().migrate();
 
             assertThat(resultado.migrationsExecuted).isEqualTo(1);
             assertThat(jdbc.queryForObject("select count(*) from " + schema
