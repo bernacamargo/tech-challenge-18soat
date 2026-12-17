@@ -1,6 +1,7 @@
 package br.com.grupo117.oficina;
 
 import br.com.grupo117.oficina.atendimento.application.port.*;
+import br.com.grupo117.oficina.atendimento.application.usecase.CriarOrdemDeServico.ItemInicial;
 import br.com.grupo117.oficina.atendimento.domain.*;
 import br.com.grupo117.oficina.atendimento.domain.valueobject.Dinheiro;
 import br.com.grupo117.oficina.atendimento.infrastructure.service.ItensOrcamentoOSService;
@@ -237,6 +238,57 @@ class IntegracaoEstoqueOSIntegrationTest extends AbstractIntegrationTest {
         assertThatIllegalStateException().isThrownBy(() -> operacoes.incluirPeca(os.id(), peca.id(), 1));
         assertSaldo(peca.id(), 3, 0);
         assertThat(qtd("reserva_de_estoque")).isEqualTo(1);
+    }
+
+    @Test
+    void aberturasConcorrentesComPecasEmOrdemInversaNaoExcedemEstoque() throws Exception {
+        Peca filtro = peca(3);
+        Peca pastilha = peca(3);
+        long ordensAntes = qtd("ordem_de_servico");
+
+        List<Boolean> resultado = concorrer(
+                () -> tentarAbrir("52998224725", filtro.id(), pastilha.id()),
+                () -> tentarAbrir("11144477735", pastilha.id(), filtro.id()));
+
+        assertThat(resultado).containsExactlyInAnyOrder(true, false);
+        assertSaldo(filtro.id(), 3, 2);
+        assertSaldo(pastilha.id(), 3, 2);
+        assertThat(qtd("ordem_de_servico")).isEqualTo(ordensAntes + 1);
+        assertThat(qtd("reserva_de_estoque")).isEqualTo(2);
+        assertThat(qtd("reserva_item_os")).isEqualTo(2);
+    }
+
+    @Test
+    void aberturasConcorrentesComPecasEmOrdemInversaReservamTudoSemDeadlock() throws Exception {
+        Peca filtro = peca(4);
+        Peca pastilha = peca(4);
+        long ordensAntes = qtd("ordem_de_servico");
+
+        List<Boolean> resultado = concorrer(
+                () -> tentarAbrir("52998224725", filtro.id(), pastilha.id()),
+                () -> tentarAbrir("11144477735", pastilha.id(), filtro.id()));
+
+        assertThat(resultado).containsExactly(true, true);
+        assertSaldo(filtro.id(), 4, 4);
+        assertSaldo(pastilha.id(), 4, 4);
+        assertThat(qtd("ordem_de_servico")).isEqualTo(ordensAntes + 2);
+        assertThat(qtd("reserva_de_estoque")).isEqualTo(4);
+        assertThat(qtd("reserva_item_os")).isEqualTo(4);
+    }
+
+    /** Abre uma OS com duas unidades de cada peça, na ordem informada, para um veículo novo. */
+    private boolean tentarAbrir(String documento, UUID primeiraPeca, UUID segundaPeca) {
+        var itens = List.of(new ItemInicial(TipoItemOS.PECA, primeiraPeca, 2),
+                new ItemInicial(TipoItemOS.PECA, segundaPeca, 2));
+        try { atendimento.criar(documento, "Cliente", placaNova(), "Fiat", "Uno", 2012, itens, null); return true; }
+        catch (IllegalStateException e) { return false; }
+    }
+
+    private static String placaNova() {
+        var aleatorio = ThreadLocalRandom.current();
+        char[] letras = new char[4];
+        for (int i = 0; i < letras.length; i++) letras[i] = (char) ('A' + aleatorio.nextInt(26));
+        return "" + letras[0] + letras[1] + letras[2] + aleatorio.nextInt(10) + letras[3] + aleatorio.nextInt(10, 100);
     }
 
     private boolean tentarIncluir(UUID osId, UUID pecaId) {
