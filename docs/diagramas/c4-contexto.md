@@ -79,3 +79,6 @@ Notas:
   com o admin do realm `master`.
 - No ambiente local o MailPit só captura as mensagens (UI em `127.0.0.1:8025`); nada sai para a internet.
 - A API é publicada em HTTP na porta `8080` pelo compose; não há TLS no ambiente local.
+- Na Fase 2 (AWS) o MailPit sai, o Keycloak passa a ser container do próprio sistema (implantado
+  no cluster pelo mesmo `deploy.yml`, ADR 0028) e o PostgreSQL é o RDS. Ver o [C4 de Container do cluster](c4-container-cluster.md) e o
+  [C4 de Implantação](c4-implantacao-aws.md).

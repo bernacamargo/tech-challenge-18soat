@@ -27,3 +27,8 @@ A Fase 2 exige cluster Kubernetes (local ou cloud), banco, IaC em `/infra`, mani
   - **EKS Fargate**: menos nodes para operar, porém menos previsível para demos de HPA com métricas de pod.
   - **Deploy dentro do `release.yml`**: acoplaria corte de versão a credenciais AWS e quebraria o contrato da ADR 0019.
   - **Criar `oficina_app` no Terraform**: o RDS está em subnet privada; o apply (laptop/Actions) não alcança a porta 5432.
+
+## Diagramas
+
+- [C4 de Implantação na AWS](../diagramas/c4-implantacao-aws.md): VPC, EKS, HPA e RDS.
+- [C4 de Container do cluster](../diagramas/c4-container-cluster.md): o runtime da Fase 2.

@@ -425,6 +425,9 @@ cluster. No repositório isso fica em **três workflows** (contrato da [ADR 0025
 | Build da imagem Docker | [`release.yml`](.github/workflows/release.yml) | tag `vX.Y.Z` |
 | Deploy do banco (Flyway) + `kubectl apply` + imagem no cluster | [`deploy.yml`](.github/workflows/deploy.yml) | `workflow_dispatch` |
 
+A arquitetura na AWS está no [C4 de Implantação](docs/diagramas/c4-implantacao-aws.md) e no
+[C4 de Container do cluster](docs/diagramas/c4-container-cluster.md).
+
 ### Deploy (Environment `aws`)
 
 Pré-requisitos (nada disso vai no Git):
