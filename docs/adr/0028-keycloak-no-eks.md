@@ -64,3 +64,8 @@ Sem conta AWS neste ciclo (ADR 0025), a validação foi local, num cluster **kin
   - var com barra final recusada na conferência.
 
 Não validado localmente: OIDC do GitHub, access entry do EKS, o LoadBalancer da AWS (hostname `*.elb.amazonaws.com`) e o RDS real.
+
+## Diagramas
+
+- [C4 de Container do cluster](../diagramas/c4-container-cluster.md): issuer público e JWKS pelo Service interno.
+- [C4 de Implantação na AWS](../diagramas/c4-implantacao-aws.md): LoadBalancer e pod do Keycloak no namespace `oficina`.
