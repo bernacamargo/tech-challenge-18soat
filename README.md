@@ -47,7 +47,7 @@ as camadas `domain` (regras de negócio puras), `application` (casos de uso e po
 - **JaCoCo** (gate de 80% de cobertura em domain/application), **SonarCloud** (qualidade),
   **OWASP Dependency-Check** (análise de vulnerabilidades)
 - **Docker** (Dockerfile multi-stage + docker-compose), **GitHub Actions** (CI + release no GHCR + deploy EKS)
-- **Terraform** (`/infra`: EKS + RDS) e **Kubernetes** (`/k8s`: Deployment, Service, ConfigMap, Secret, HPA) — [ADR 0025](docs/adr/0025-aws-eks-rds.md)
+- **Terraform** (`/infra`: EKS + RDS) e **Kubernetes** (`/k8s`: Deployment, Service, ConfigMap, Secret, HPA e o Keycloak do ambiente) — [ADR 0025](docs/adr/0025-aws-eks-rds.md) e [ADR 0028](docs/adr/0028-keycloak-no-eks.md)
 
 ## Pré-requisitos
 
@@ -430,14 +430,16 @@ cluster. No repositório isso fica em **três workflows** (contrato da [ADR 0025
 Pré-requisitos (nada disso vai no Git):
 
 1. Terraform aplicado (`infra/`) — outputs `eks_cluster_name` e `jdbc_url_template` (já com `sslmode=require`). Preencha `deploy_principal_arn` com a role OIDC do Actions (access entry); sem isso o `kubectl` responde Unauthorized.
-2. ConfigMap de issuer/JWKS preenchido (`k8s/configmap.yaml`). O Secret real **não** vem de `k8s/secret.yaml` — o workflow cria `oficina-secrets` a partir dos secrets abaixo.
+2. Issuer/JWKS: nada a preencher. O Keycloak sobe no cluster e o workflow troca o placeholder `KEYCLOAK_PUBLIC_URL` dos ConfigMaps pelo endereço público dele ([ADR 0028](docs/adr/0028-keycloak-no-eks.md)). O Secret real **não** vem de `k8s/secret.yaml` — o workflow cria `oficina-secrets` e `keycloak-secrets` a partir dos secrets abaixo.
 3. GitHub → Settings → Environments → **`aws`** com:
-   - **Vars:** `AWS_REGION`, `EKS_CLUSTER_NAME`
+   - **Vars:** `AWS_REGION`, `EKS_CLUSTER_NAME` e, opcional, `KEYCLOAK_PUBLIC_URL` (esquema + host com DNS/TLS próprios, ex.: `https://auth.exemplo.com`; vazio = `http://<hostname do LoadBalancer do Keycloak>`)
    - **Secrets:**
      - `AWS_ROLE_ARN` — role OIDC do Actions (a mesma do `deploy_principal_arn`)
      - `DB_URL` — JDBC com `sslmode=require` (`terraform output -raw jdbc_url_template`)
      - `DB_USERNAME` / `DB_PASSWORD` — role `oficina_app` (criada no bootstrap)
      - `DB_MASTER_USERNAME` / `DB_MASTER_PASSWORD` — usuário master do RDS (só para o Job de bootstrap)
+     - `KEYCLOAK_DB_PASSWORD` — senha da role `keycloak` (criada no bootstrap, dona do schema `keycloak`)
+     - `KEYCLOAK_ADMIN_PASSWORD` — senha do usuário `admin` do console do Keycloak (vale na primeira subida)
 4. Trust OIDC da role AWS para este repositório (`token.actions.githubusercontent.com`).
 
 Disparo manual:
@@ -446,11 +448,14 @@ Disparo manual:
 2. Informe `image_tag` (ex.: `0.1.0`, sem o `v`)
 3. O job, nesta ordem:
    1. autentica via OIDC e monta o kubeconfig do EKS
-   2. aplica namespace, ConfigMap, Deployment, Service e HPA (**sem** `k8s/secret.yaml`)
-   3. cria/atualiza o Secret `oficina-secrets` com `DB_URL` / `DB_USERNAME` / `DB_PASSWORD`
-   4. Job `oficina-db-bootstrap` (na VPC) cria a role `oficina_app` e entrega o schema `public`
-   5. Job `oficina-flyway` (na VPC) roda `migrate` com o SQL de `src/main/resources/db/migration`
-   6. `kubectl set image` + `rollout status`
+   2. aplica o Service `keycloak` e obtém o endereço público (var `KEYCLOAK_PUBLIC_URL` ou hostname do LoadBalancer), que vira o issuer
+   3. cria/atualiza os Secrets `oficina-secrets` e `keycloak-secrets` e aplica ConfigMap (issuer preenchido), Deployment, Service e HPA (**sem** `k8s/secret.yaml`)
+   4. Job `oficina-db-bootstrap` (na VPC) cria as roles `oficina_app` e `keycloak`, entrega o schema `public` e cria o schema `keycloak`
+   5. sobe o Keycloak (realm de `keycloak/realm-oficina.json`) e espera o rollout
+   6. Job `oficina-flyway` (na VPC) roda `migrate` com o SQL de `src/main/resources/db/migration`
+   7. `kubectl set image` + `rollout status` (reinicia Keycloak e API se o endereço do Keycloak mudou)
+
+Ao final o log mostra o endereço do Keycloak e a URL do token. Em HTTP o realm é importado com `sslRequired=none`; HTTP sem TLS e console de administração público são desvios aceitos só para a demonstração ([ADR 0028](docs/adr/0028-keycloak-no-eks.md)).
 
 O runner do GitHub Actions **não** alcança o RDS (subnet privada). Por isso Flyway e bootstrap são Jobs no cluster, não `docker run` no runner.
 

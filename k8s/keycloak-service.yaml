@@ -1,0 +1,21 @@
+# Keycloak no cluster (#115, ADR 0028). Um Service só: o LoadBalancer dá o endereço
+# público (o issuer do token) e o mesmo Service atende os pods da API pelo DNS interno
+# (JWKS em http://keycloak.oficina.svc.cluster.local/...).
+# A porta de management (9000, health) não é publicada.
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak
+  namespace: oficina
+  labels:
+    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/part-of: oficina
+spec:
+  type: LoadBalancer
+  selector:
+    app.kubernetes.io/name: keycloak
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

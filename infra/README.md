@@ -64,6 +64,6 @@ Confirme que não restam EIPs, load balancers ou volumes órfãos no console AWS
 
 1. `terraform apply` provisiona cluster + banco (+ metrics-server; access entry se `deploy_principal_arn` estiver preenchido).
 2. Manifestos em `/k8s` sobem a aplicação (imagem `ghcr.io/bernacamargo/tech-challenge-18soat:<versão>`).
-3. Workflow `deploy.yml` cria a role `oficina_app`, aplica migrations (Flyway) e `kubectl apply` (quando OIDC/secrets existirem).
+3. Workflow `deploy.yml` cria as roles `oficina_app` e `keycloak`, sobe o Keycloak no cluster, aplica migrations (Flyway) e `kubectl apply` (quando OIDC/secrets existirem).
 
-Issuer/JWKS do Keycloak e SMTP **não** são provisionados aqui — veja issue #115 e variáveis `OAUTH2_*` / `NOTIFICACOES_*` nos manifests.
+O Keycloak não tem recurso próprio no Terraform: roda no EKS (manifestos em `/k8s`) e usa o schema `keycloak` deste RDS ([ADR 0028](../docs/adr/0028-keycloak-no-eks.md)). SMTP continua fora (variáveis `NOTIFICACOES_*` nos manifests).

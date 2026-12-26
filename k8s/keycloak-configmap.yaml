@@ -1,0 +1,28 @@
+# Configuração não secreta do Keycloak (#115, ADR 0028).
+# O placeholder do KC_HOSTNAME é trocado pelo deploy.yml pelo endereço público do Keycloak
+# (var do Environment aws ou hostname do LoadBalancer). No apply manual, troque antes
+# (ver k8s/README.md); sem a troca o Keycloak não sobe.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-config
+  namespace: oficina
+  labels:
+    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/part-of: oficina
+data:
+  # Vira o claim iss dos tokens: precisa ser igual ao OAUTH2_ISSUER_URI da API, sem barra final.
+  KC_HOSTNAME: "KEYCLOAK_PUBLIC_URL"
+  KC_DB: postgres
+  # Banco único oficina (ADR 0002/0020): tabelas do Keycloak no schema keycloak, role própria.
+  KC_DB_SCHEMA: keycloak
+  KC_DB_USERNAME: keycloak
+  # db.t4g.micro aceita ~80 conexões; a API usa até 6 réplicas x 10 (Hikari).
+  KC_DB_POOL_INITIAL_SIZE: "2"
+  KC_DB_POOL_MIN_SIZE: "2"
+  KC_DB_POOL_MAX_SIZE: "10"
+  # Sem domínio/certificado no Terraform mínimo: HTTP no LoadBalancer (desvio do ADR 0028).
+  KC_HTTP_ENABLED: "true"
+  KC_HEALTH_ENABLED: "true"
+  # Uma réplica: cache local, sem cluster Infinispan.
+  KC_CACHE: local
