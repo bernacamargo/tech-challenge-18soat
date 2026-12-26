@@ -2,19 +2,21 @@ name: pr-review
 
 # Revisa com o Claude todos os PRs do repo, menos os de fork, e publica o resultado
 # como o GitHub App bernacamargo-reviewer. Sem .github/auto-merge-policy.yml, só comenta.
-# O disparo manual revisa um PR pelo número, como os abertos antes deste workflow.
+# Roda quando o ci termina e só revisa se ele passou. O disparo manual revisa um PR
+# pelo número, com a mesma exigência.
 #
 # Os secrets ficam no environment pr-review, restrito à branch main. Por isso o
-# gatilho é pull_request_target (roda a versão da main) e os jobs chamam as actions
+# gatilho é workflow_run (roda a versão da main) e os jobs chamam as actions
 # direto: um workflow reutilizável não recebe secrets de environment de quem o chama.
 # O código do PR é só lido, nunca executado.
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
   workflow_dispatch:
     inputs:
       pr:
-        description: Número do PR
+        description: Número do PR (o ci precisa ter passado)
         required: true
         type: string
 
@@ -24,14 +26,41 @@ permissions:
   actions: read
 
 concurrency:
-  group: pr-review-${{ github.event.pull_request.number || inputs.pr }}
+  group: pr-review-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch || inputs.pr }}
   cancel-in-progress: true
 
 jobs:
+  # Reage com 👀 enquanto a revisão roda. Fica em outro job para o token do App
+  # nunca estar na mesma máquina que o Claude.
+  start:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    environment: pr-review
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.REVIEWER_CLIENT_ID }}
+          private-key: ${{ secrets.REVIEWER_PRIVATE_KEY }}
+          permission-pull-requests: write
+      - uses: bernacamargo-labs/pr-reviewer/start@main
+        with:
+          app-token: ${{ steps.app.outputs.token }}
+          token: ${{ github.token }}
+          pr-number: ${{ inputs.pr }}
+          head-sha: ${{ github.event.workflow_run.head_sha }}
+          ci-workflow: ci.yml
+
   review:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      (github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: pr-review
@@ -46,7 +75,8 @@ jobs:
         with:
           token: ${{ github.token }}
           pr-number: ${{ inputs.pr }}
-          head-sha: ${{ github.event.pull_request.head.sha }}
+          head-sha: ${{ github.event.workflow_run.head_sha }}
+          ci-workflow: ci.yml
       - if: steps.prepare.outputs.review == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,8 +94,9 @@ jobs:
           sha: ${{ steps.prepare.outputs.sha }}
 
   # Roda também quando a revisão falha, para derrubar aprovação de commit antigo.
+  # Espera o start, para a reação não aparecer depois de removida.
   publish:
-    needs: review
+    needs: [start, review]
     if: ${{ !cancelled() && needs.review.outputs.pr != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -85,4 +116,5 @@ jobs:
           sha: ${{ needs.review.outputs.sha }}
           review-wanted: ${{ needs.review.outputs.wanted }}
           result: ${{ needs.review.outputs.result }}
+          ci-workflow: ci.yml
           policy-path: .github/auto-merge-policy.yml
