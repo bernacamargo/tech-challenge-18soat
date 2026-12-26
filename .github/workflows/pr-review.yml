@@ -28,6 +28,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Reage com 👀 enquanto a revisão roda. Fica em outro job para o token do App
+  # nunca estar na mesma máquina que o Claude.
+  start:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    environment: pr-review
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.REVIEWER_CLIENT_ID }}
+          private-key: ${{ secrets.REVIEWER_PRIVATE_KEY }}
+          permission-pull-requests: write
+      - uses: bernacamargo-labs/pr-reviewer/start@main
+        with:
+          app-token: ${{ steps.app.outputs.token }}
+          token: ${{ github.token }}
+          pr-number: ${{ inputs.pr }}
+          head-sha: ${{ github.event.pull_request.head.sha }}
+
   review:
     if: >-
       github.event_name == 'workflow_dispatch' ||
@@ -64,8 +88,9 @@ jobs:
           sha: ${{ steps.prepare.outputs.sha }}
 
   # Roda também quando a revisão falha, para derrubar aprovação de commit antigo.
+  # Espera o start, para a reação não aparecer depois de removida.
   publish:
-    needs: review
+    needs: [start, review]
     if: ${{ !cancelled() && needs.review.outputs.pr != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
