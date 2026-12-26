@@ -1,7 +1,8 @@
 name: pr-review
 
-# Revisa com o Claude os PRs abertos por bernacamargo e publica o resultado como o
-# GitHub App bernacamargo-reviewer. Sem .github/auto-merge-policy.yml, só comenta.
+# Revisa com o Claude todos os PRs do repo, menos os de fork, e publica o resultado
+# como o GitHub App bernacamargo-reviewer. Sem .github/auto-merge-policy.yml, só comenta.
+# O disparo manual revisa um PR pelo número, como os abertos antes deste workflow.
 #
 # Os secrets ficam no environment pr-review, restrito à branch main. Por isso o
 # gatilho é pull_request_target (roda a versão da main) e os jobs chamam as actions
@@ -10,6 +11,12 @@ name: pr-review
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Número do PR
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -17,13 +24,13 @@ permissions:
   actions: read
 
 concurrency:
-  group: pr-review-${{ github.event.pull_request.number }}
+  group: pr-review-${{ github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: true
 
 jobs:
   review:
     if: >-
-      github.event.pull_request.user.login == 'bernacamargo' &&
+      github.event_name == 'workflow_dispatch' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -38,6 +45,7 @@ jobs:
         uses: bernacamargo-labs/pr-reviewer/prepare@main
         with:
           token: ${{ github.token }}
+          pr-number: ${{ inputs.pr }}
           head-sha: ${{ github.event.pull_request.head.sha }}
       - if: steps.prepare.outputs.review == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
